@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """EPG USB, OpenATV 7.x. Only repair a clock far in the future."""
 import os, sys, time, socket, struct, tempfile, shutil, subprocess, calendar, re, json, fcntl
-from datetime import datetime
+from datetime import datetime, timezone
+import select
+from pathlib import Path
+VERSION="2.0.0"
 
 FAKE='/etc/fake-hwclock.data'
 DRIFT='/var/lib/chrony/drift'
@@ -10,7 +13,7 @@ CONF='/etc/chrony.conf'
 STATE='/etc/epg-clock-usb'
 PENDING=STATE+'/pending'
 def stamp(t):
-    return datetime.utcfromtimestamp(t).strftime('%Y-%m-%d %H:%M:%S')
+    return datetime.fromtimestamp(t, timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
 def query(host):
     with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
         s.settimeout(3)
@@ -21,8 +24,8 @@ def query(host):
         if len(d)<48 or d[0]&7!=4 or d[0]>>6==3 or d[24:32]!=nonce or not 1<=d[1]<=15:
             raise ValueError('NTP')
         sec,frac=struct.unpack('!II',d[40:48])
-        t=sec-2208988800+frac/4294967296.
-        if not 1735689600<t<2145916800: raise ValueError('NTP range')
+        t=(sec-2208988800) % (2**32)+frac/4294967296.
+        if not 1767225600<t<2145916800: raise ValueError('NTP range')
         return t
 def reference():
     readings=[]
@@ -57,20 +60,23 @@ def writefile(path,value):
         f.write(value.encode('ascii')); f.flush(); os.fsync(f.fileno())
     os.chmod(f.name,os.stat(path).st_mode & 0o777 if os.path.exists(path) else 0o600)
     os.replace(f.name,path)
-def repair(t):
+def repair(t, approve=None):
     if os.geteuid()!=0: raise RuntimeError('Wymagany root.')
     if not running(): raise RuntimeError('Chrony nie działa.')
     os.makedirs(STATE,mode=0o700,exist_ok=True)
     if os.path.islink(STATE) or os.path.exists(PENDING) or os.path.ismount(FAKE):
         raise RuntimeError('Naprawa już oczekuje lub plik jest zamontowany.')
+    if approve: approve(t)
     b=tempfile.mkdtemp(prefix='backup-',dir=STATE)
     shutil.copy2(FAKE,b+'/fake-hwclock.data')
     shutil.copy2(DRIFT,b+'/drift')
     mounted=changed=False
     try:
+        if approve: writefile(STATE+'/last-auto',str(int(t)))
         run(SERVICE,'stop')
         time.sleep(2)
         if running(): raise RuntimeError('Nie udało się zatrzymać Chrony.')
+        if approve: approve(t)
         changed=True
         writefile(FAKE,stamp(t)+'\n')
         os.utime(FAKE,(t,t)); os.utime(DRIFT,(t,t))
@@ -81,6 +87,7 @@ def repair(t):
         if not os.path.samefile(tmp,FAKE): raise RuntimeError('Błąd montowania')
         writefile(PENDING,open('/proc/sys/kernel/random/boot_id').read().strip())
         os.sync()
+        if approve: approve(t)
         run('reboot')
     except Exception:
         try:
@@ -91,30 +98,58 @@ def repair(t):
         finally:
             if not running(): run(SERVICE,'start')
         raise
-def work(mode):
-    lock=open('/run/epgclock-usb.lock','a')
-    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    if mode=='verify':
-        if open(PENDING).read().strip()==open('/proc/sys/kernel/random/boot_id').read().strip():
-            return 'info','Oczekiwanie na ponowny start dekodera.'
-        os.unlink(PENDING)
-        return 'info',check(reference())[1]+'\nKontrola po restarcie. Bez kolejnego restartu.'
-    t=reference()
+def permit(t):
+    # Ask the live Enigma2 session before each disruptive stage.
+    print('READY '+str(int(t)),flush=True)
+    if not select.select([sys.stdin],[],[],16)[0] or sys.stdin.readline().strip()!='OK':
+        raise RuntimeError('Brak zgody GUI lub aktywne nagrywanie. Odłożono naprawę.')
+
+def evaluate(mode,t):
+    pending=Path(PENDING)
+    last=Path(STATE,'last-auto')
+    automatic=mode in ('monitor','automatic')
+    if pending.exists():
+        same=pending.read_text().strip()==Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        if same:
+            return 'blocked','Trwa oczekiwanie na restart. Nie powtarzam próby.'
+        if abs(time.time()-t)<120:
+            pending.unlink()
+            return 'info','Po restarcie zegar jest prawidłowy. Sprawdź EPG.'
+        if automatic:
+            return 'blocked','Zegar nadal błędny. Automatyczne restarty zablokowane do poprawy czasu.'
     ok,msg=check(t)
     if not ok: return 'info',msg
-    if mode=='check': return 'ask',msg
-    if mode!='apply': raise ValueError('Nieznany tryb')
-    repair(t)
+    if automatic and last.exists() and t-float(last.read_text())<86400:
+        return 'blocked','Blokada drugiej automatycznej naprawy w ciągu 24 godzin.'
+    if mode in ('monitor','check'):
+        if pending.exists(): msg+='\nOstatnia naprawa nie pomogła.'
+        return 'ask',msg
+    if mode not in ('apply','automatic','manual'): raise ValueError('Nieznany tryb')
+    if pending.exists() and not automatic: pending.unlink()
+    repair(t, permit if mode in ('automatic','manual') else None)
     return 'info','Wysłano polecenie restartu.'
+
+def work(mode):
+    with open('/run/epgclock-usb.lock','a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        return evaluate(mode,reference())
+
+def confirm(reply):
+    return reply.strip().upper()=='TAK'
+
 if __name__=='__main__':
     try:
-        if len(sys.argv)==2:
-            print(json.dumps(work(sys.argv[1])))
-        else:
-            mode,msg=work('verify' if os.path.exists(PENDING) else 'check')
+        if len(sys.argv)==2 and sys.argv[1] in ('check','monitor','automatic','manual','verify'):
+            mode='check' if sys.argv[1]=='verify' else sys.argv[1]
+            print(json.dumps(work(mode)))
+        elif len(sys.argv)==1:
+            mode,msg=work('check')
             print(msg)
-            if mode=='ask' and input('Bez nagrań i timeshiftu? Wpisz TAK aby naprawić i zrestartować: ').strip()=='TAK':
-                print(work('apply')[1])
+            if mode=='ask':
+                if confirm(input('Sprawdź nagrania, timery i timeshift. Wpisz TAK, aby naprawić i zrestartować: ')):
+                    print(work('apply')[1])
+                else: print('Anulowano. Bez zmian.')
+        else: sys.exit('Uruchom bez parametrów.')
     except Exception as e:
         print(json.dumps(['error','Przerwano: '+str(e)]) if len(sys.argv)==2 else str(e))
         sys.exit(1)

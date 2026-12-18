@@ -1,5 +1,18 @@
-EPG USB 1.0 | OpenATV 7.x z Pythonem 3, opkg i Chrony
+EPG Fix 2.0 | OpenATV 7.x z Pythonem 3, opkg i Chrony
 =====================================================
+
+Po instalacji i restarcie GUI działa automatyczny monitor bez USB.
+Kontrola po 90 s, potem co 30 min. Przy błędzie sieci ponowna próba po 5 min.
+Tylko dla daty z przyszłości potwierdzonej przez zapis startowy i dwa serwery NTP.
+Przy oglądaniu TV domyślna odpowiedź w oknie 60 s to TAK. NIE lub EXIT
+odkłada naprawę do kolejnego cyklu. W zwykłym czuwaniu naprawa może uruchomić
+dekoder bez pytania. W głębokim czuwaniu monitor nie pracuje.
+Ochrona GUI obejmuje nagrania, timeshift i timery w ciągu 15 min według czasu
+dekodera i czasu sieciowego. Tryb ręczny w terminalu wymaga sprawdzenia nagrań
+przez użytkownika. Maksymalnie jedna próba automatycznej naprawy na dobę.
+Jeśli zegar nadal jest zły po restarcie, dalsze automatyczne restarty są
+zablokowane do potwierdzenia prawidłowej godziny. Status w /run/epgfix-status.
+Aby wyłączyć monitor, usuń pakiet i zrestartuj GUI.
 
 Zastosowanie
 Naprawia konkretny przypadek z Zgemmy H.2H. Zegar wyprzedza czas internetowy
@@ -13,14 +26,14 @@ Instalacja pilotem
 2. Wybierz instalację lokalnego pakietu IPK. Zaznacz epgclockusb i zatwierdź.
    Jeśli brak komunikatu, poszukaj opcji instalacji lokalnej w zarządzaniu
    oprogramowaniem lub otwórz IPK w menedżerze plików. Nie inicjalizuj dysku.
-3. Uruchom ponownie interfejs Enigma2 (GUI) z pozostawionym pendrivem.
+3. Uruchom ponownie interfejs Enigma2 (GUI). Pendrive można odłączyć.
    Każdy nowy odbiornik wymaga instalacji raz. Gdy wtyczka już działa,
    wystarczy podłączyć nośnik z EPG-USB.KEY. Poczekaj na zamontowanie nośnika
-   i około 5 do 45 sekund na kontrolę. W razie potrzeby wybierz Wtyczki > EPG USB.
+   i około 5 do 45 sekund na kontrolę. W razie potrzeby wybierz Wtyczki > EPG Fix 2.0.
    Po kontroli możesz usunąć IPK z pendrive'a i zostawić sam znacznik.
 4. Zatwierdź restart tylko przy braku nagrań, zaplanowanych nagrań i timeshiftu.
    Odmowa lub upływ czasu nie uruchamiają naprawy. Nie odłączaj zasilania.
-5. Po restarcie wtyczka sprawdzi czas raz. Jeśli internet nie jest jeszcze gotowy,
+5. Po restarcie wtyczka sprawdzi czas. Jeśli internet nie jest jeszcze gotowy,
    ponów kontrolę z menu. Sprawdź godzinę i tytuły dla kilku kanałów po paru
    minutach odbioru. Nie powtarzaj restartów, jeśli czas jest poprawny.
    Do odłączenia USB użyj funkcji bezpiecznego wysuwania nośnika.
@@ -36,13 +49,13 @@ for f in /media/*/epg_fix.py /mnt/*/epg_fix.py; do if [ -f "$f" ]; then python3 
 Działanie i ograniczenia
 Wtyczka odczytuje znacznik z lokalnego nośnika, nie wykonuje kodu z USB.
 Porównuje odpowiedzi dwóch serwerów NTP (UDP 123). NTP nie jest uwierzytelniane.
-Obsługiwany czas internetowy obejmuje lata 2025 do 2037. Kontrola wymaga sieci.
+Obsługiwany czas internetowy obejmuje lata 2026 do 2037. Kontrola wymaga sieci.
 Wymagany jest działający /etc/init.d/chronyd z /etc/chrony.conf i driftfile
 /var/lib/chrony/drift oraz /etc/fake-hwclock.data. Przy innej konfiguracji
 nie stosuj naprawy na siłę. Wymagane są też pidof, mount z bind i reboot.
 Wtyczka zatrzymuje Chrony, zapisuje czas UTC i koryguje znacznik drift.
 Tymczasowe montowanie chroni plik startowy przy zamykaniu systemu.
-Zmiany pozostają po restarcie. Wtyczka nie wymusza cyklicznych restartów.
+Zmiany pozostają po restarcie. Wtyczka nie ponawia restartu po nieskutecznej naprawie.
 Kopie obu plików są w /etc/epg-clock-usb/backup-*. Stare daty mogą być błędne.
 Jeśli restart nie nastąpi, sprawdź stan Chrony poleceniem pidof chronyd.
 Gdy brak procesu, uruchom /etc/init.d/chronyd start. Nie powtarzaj zmian w ciemno.
