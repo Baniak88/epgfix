@@ -1,0 +1,7 @@
+Package: enigma2-plugin-extensions-epgclockusb
+Version: 1.0.0
+Architecture: all
+Maintainer: EPG Clock USB
+Section: enigma2
+Depends: enigma2, python3-core
+Description: Polish USB clock repair for OpenATV with chronyd and fake-hwclock

@@ -1,0 +1,14 @@
+set -e
+printf "2.0\n" > debian-binary
+D=pkg/usr/lib/enigma2/python/Plugins/Extensions/EpgClockUSB
+cp usb/epg_fix.py $D/
+python3 -B -c 'import ast,glob; [ast.parse(open(x).read()) for x in glob.glob("pkg/**/*.py",recursive=True)]'
+tar --owner=0 --group=0 -czf control.tar.gz -C ctrl ./control
+tar --owner=0 --group=0 -czf data.tar.gz -C pkg ./usr/lib/enigma2/python/Plugins/Extensions/EpgClockUSB
+f=usb/enigma2-plugin-extensions-epgclockusb_1.0.0_all.ipk
+ar rcs "$f" debian-binary control.tar.gz data.tar.gz
+dpkg-deb -I "$f"; dpkg-deb -c "$f"
+(cd usb && zip -q ../EPG-USB-OpenATV.zip *.ipk *.KEY *.py *.txt)
+unzip -t EPG-USB-OpenATV.zip
+python3 make_installer.py
+sha256sum install.sh "$f" EPG-USB-OpenATV.zip > SHA256SUMS
